@@ -337,7 +337,7 @@ public final class MCPServer: Sendable {
                     "properties": .object([
                         "days": .object([
                             "type": .string("integer"),
-                            "description": .string("Lookback window in days (clamped to the helper's configured max_lookback_days, default 7)."),
+                            "description": .string("Lookback window in days (clamped to helper max_lookback_days; omit to use helper's active window, including all-time when set to unlimited)."),
                             "minimum": .int(1)
                         ]),
                         "limit": .object([
@@ -363,7 +363,7 @@ public final class MCPServer: Sendable {
                         ]),
                         "days": .object([
                             "type": .string("integer"),
-                            "description": .string("Lookback window in days (clamped to helper max_lookback_days, default 7)."),
+                            "description": .string("Lookback window in days (clamped to helper max_lookback_days; omit to use helper's active window, including all-time when set to unlimited)."),
                             "minimum": .int(1)
                         ]),
                         "after": .object([
@@ -401,7 +401,7 @@ public final class MCPServer: Sendable {
                         ]),
                         "days": .object([
                             "type": .string("integer"),
-                            "description": .string("Lookback window in days (clamped to helper max_lookback_days, default 7)."),
+                            "description": .string("Lookback window in days (clamped to helper max_lookback_days; omit to use helper's active window, including all-time when set to unlimited)."),
                             "minimum": .int(1)
                         ]),
                         "limit": .object([

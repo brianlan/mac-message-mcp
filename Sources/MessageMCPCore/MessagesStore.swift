@@ -100,8 +100,8 @@ public struct MessageItem: Codable, Sendable, Equatable {
 }
 
 public struct ListChatsResponse: Codable, Sendable, Equatable {
-    public let windowDays: Int
-    public let since: String
+    public let windowDays: Int?
+    public let since: String?
     public let count: Int
     public let chats: [ChatInfo]
 
@@ -114,8 +114,8 @@ public struct ListChatsResponse: Codable, Sendable, Equatable {
 }
 
 public struct MessagesResponse: Codable, Sendable, Equatable {
-    public let windowDays: Int
-    public let since: String
+    public let windowDays: Int?
+    public let since: String?
     public let count: Int
     public let messages: [MessageItem]
 
@@ -138,7 +138,8 @@ public final class MessagesStore: Sendable {
     public let policySource: String
 
     private static let appleNanosecondScale: Double = 1_000_000_000.0
-    private static let maxScanRows: Int = 25_000
+    private static let maxScanRowsBounded: Int = 25_000
+    private static let maxScanRowsUnlimited: Int = 100_000
 
     public init(
         dbPath: String = Policy.defaultMessagesDBPath,
@@ -178,8 +179,9 @@ public final class MessagesStore: Sendable {
         let effectiveDays = policy.effectiveLookbackDays(requested: days)
         let effectiveLimit = policy.effectiveLimit(requested: limit)
         let afterDate = policy.earliestAllowedDate(now: now, requestedDays: effectiveDays)
-        let afterNano = Self.appleTimestampNanoseconds(from: afterDate)
+        let afterNano = afterDate.map(Self.appleTimestampNanoseconds(from:)) ?? Int64.min
         let beforeNano = Self.appleTimestampNanoseconds(from: now.addingTimeInterval(60))
+        let scanLimit = afterDate == nil ? Self.maxScanRowsUnlimited : Self.maxScanRowsBounded
 
         return try withReadOnlyDatabase { db in
             let participantsByChat = try Self.loadChatParticipants(db: db)
@@ -222,7 +224,7 @@ public final class MessagesStore: Sendable {
 
             sqlite3_bind_int64(stmt, 1, afterNano)
             sqlite3_bind_int64(stmt, 2, beforeNano)
-            sqlite3_bind_int64(stmt, 3, Int64(Self.maxScanRows))
+            sqlite3_bind_int64(stmt, 3, Int64(scanLimit))
 
             struct Aggregate {
                 var chatIdentifier: String
@@ -323,7 +325,7 @@ public final class MessagesStore: Sendable {
 
             return ListChatsResponse(
                 windowDays: effectiveDays,
-                since: Self.formatISO8601(afterDate),
+                since: afterDate.map(Self.formatISO8601),
                 count: sorted.count,
                 chats: sorted
             )
@@ -378,7 +380,7 @@ public final class MessagesStore: Sendable {
 
         return MessagesResponse(
             windowDays: effectiveDays,
-            since: Self.formatISO8601(effectiveAfter),
+            since: effectiveAfter.map(Self.formatISO8601),
             count: items.count,
             messages: items
         )
@@ -415,7 +417,7 @@ public final class MessagesStore: Sendable {
 
         return MessagesResponse(
             windowDays: effectiveDays,
-            since: Self.formatISO8601(effectiveAfter),
+            since: effectiveAfter.map(Self.formatISO8601),
             count: items.count,
             messages: items
         )
@@ -423,14 +425,15 @@ public final class MessagesStore: Sendable {
 
     private func queryMessages(
         targetNormalizedChat: String?,
-        afterDate: Date,
+        afterDate: Date?,
         beforeDate: Date,
         searchQuery: String?,
         senderFilter: SenderFilter,
         limit: Int
     ) throws -> [MessageItem] {
-        let afterNano = Self.appleTimestampNanoseconds(from: afterDate)
+        let afterNano = afterDate.map(Self.appleTimestampNanoseconds(from:)) ?? Int64.min
         let beforeNano = Self.appleTimestampNanoseconds(from: beforeDate)
+        let scanLimit = afterDate == nil ? Self.maxScanRowsUnlimited : Self.maxScanRowsBounded
 
         return try withReadOnlyDatabase { db in
             let participantsByChat = try Self.loadChatParticipants(db: db)
@@ -474,7 +477,7 @@ public final class MessagesStore: Sendable {
 
             sqlite3_bind_int64(stmt, 1, afterNano)
             sqlite3_bind_int64(stmt, 2, beforeNano)
-            sqlite3_bind_int64(stmt, 3, Int64(Self.maxScanRows))
+            sqlite3_bind_int64(stmt, 3, Int64(scanLimit))
 
             var results: [MessageItem] = []
             results.reserveCapacity(min(limit, 64))

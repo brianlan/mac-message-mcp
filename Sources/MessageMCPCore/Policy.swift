@@ -51,8 +51,14 @@ public struct Policy: Codable, Sendable, Equatable {
         maxLimit: Int = 50,
         maxMessageChars: Int = 2000
     ) {
-        self.maxLookbackDays = max(1, min(maxLookbackDays, 365))
-        self.defaultLookbackDays = max(1, min(defaultLookbackDays, self.maxLookbackDays))
+        // 0 means unlimited (all history); positive values cap lookback to N days.
+        if maxLookbackDays <= 0 {
+            self.maxLookbackDays = 0
+            self.defaultLookbackDays = defaultLookbackDays <= 0 ? 0 : min(defaultLookbackDays, 3650)
+        } else {
+            self.maxLookbackDays = min(maxLookbackDays, 3650)
+            self.defaultLookbackDays = max(1, min(defaultLookbackDays <= 0 ? self.maxLookbackDays : defaultLookbackDays, self.maxLookbackDays))
+        }
         self.filterOTP = filterOTP
         self.filterShortCodes = filterShortCodes
         self.allowlistEnabled = allowlistEnabled
@@ -62,6 +68,10 @@ public struct Policy: Codable, Sendable, Equatable {
         self.contactAliases = contactAliases
         self.maxLimit = max(1, min(maxLimit, 200))
         self.maxMessageChars = max(100, min(maxMessageChars, 20_000))
+    }
+
+    public var isUnlimitedLookback: Bool {
+        maxLookbackDays == 0
     }
 
     enum CodingKeys: String, CodingKey {
@@ -81,7 +91,8 @@ public struct Policy: Codable, Sendable, Equatable {
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         let maxDays = try container.decodeIfPresent(Int.self, forKey: .maxLookbackDays) ?? Self.default.maxLookbackDays
-        let defaultDays = try container.decodeIfPresent(Int.self, forKey: .defaultLookbackDays) ?? min(Self.default.defaultLookbackDays, maxDays)
+        let fallbackDefaultDays = maxDays == 0 ? 0 : min(Self.default.defaultLookbackDays, maxDays)
+        let defaultDays = try container.decodeIfPresent(Int.self, forKey: .defaultLookbackDays) ?? fallbackDefaultDays
         let filterOTP = try container.decodeIfPresent(Bool.self, forKey: .filterOTP) ?? Self.default.filterOTP
         let filterShortCodes = try container.decodeIfPresent(Bool.self, forKey: .filterShortCodes) ?? Self.default.filterShortCodes
         let allowlistEnabled = try container.decodeIfPresent(Bool.self, forKey: .allowlistEnabled) ?? Self.default.allowlistEnabled
@@ -107,7 +118,14 @@ public struct Policy: Codable, Sendable, Equatable {
         )
     }
 
-    public func effectiveLookbackDays(requested: Int?) -> Int {
+    /// Returns the effective lookback window in days, or `nil` when unlimited (all history).
+    public func effectiveLookbackDays(requested: Int?) -> Int? {
+        if isUnlimitedLookback {
+            if let requested, requested > 0 {
+                return min(requested, 3650)
+            }
+            return defaultLookbackDays > 0 ? defaultLookbackDays : nil
+        }
         guard let requested else { return defaultLookbackDays }
         return max(1, min(requested, maxLookbackDays))
     }
@@ -117,19 +135,29 @@ public struct Policy: Codable, Sendable, Equatable {
         return max(1, min(requested, maxLimit))
     }
 
-    public func earliestAllowedDate(now: Date = Date(), requestedDays: Int? = nil) -> Date {
-        let days = effectiveLookbackDays(requested: requestedDays)
+    /// Returns the earliest allowed date for the query, or `nil` when unlimited (all history).
+    public func earliestAllowedDate(now: Date = Date(), requestedDays: Int? = nil) -> Date? {
+        guard let days = effectiveLookbackDays(requested: requestedDays) else {
+            return nil
+        }
         return now.addingTimeInterval(-Double(days) * 86_400.0)
     }
 
-    public func clampAfterDate(_ after: Date?, now: Date = Date(), requestedDays: Int? = nil) -> Date {
+    /// Clamps caller-supplied `after` timestamp to the configured `maxLookbackDays` floor.
+    /// Returns `nil` when policy allows all history and caller did not narrow `after` or `days`.
+    public func clampAfterDate(_ after: Date?, now: Date = Date(), requestedDays: Int? = nil) -> Date? {
+        if isUnlimitedLookback {
+            if let after {
+                return after
+            }
+            return earliestAllowedDate(now: now, requestedDays: requestedDays)
+        }
         let hardFloor = now.addingTimeInterval(-Double(maxLookbackDays) * 86_400.0)
-        let windowFloor = earliestAllowedDate(now: now, requestedDays: requestedDays)
-        let effectiveFloor = max(hardFloor, windowFloor)
         if let after {
             return max(after, hardFloor)
         }
-        return effectiveFloor
+        let windowFloor = earliestAllowedDate(now: now, requestedDays: requestedDays) ?? hardFloor
+        return max(hardFloor, windowFloor)
     }
 
     public func isChatAllowed(chatIdentifier: String, participants: [String] = []) -> Bool {
@@ -191,6 +219,7 @@ public struct Policy: Codable, Sendable, Equatable {
             readingEnabled: readingEnabled,
             maxLookbackDays: maxLookbackDays,
             defaultLookbackDays: defaultLookbackDays,
+            unlimitedLookback: isUnlimitedLookback,
             filterOTP: filterOTP,
             filterShortCodes: filterShortCodes,
             allowlistEnabled: allowlistEnabled,
@@ -202,6 +231,35 @@ public struct Policy: Codable, Sendable, Equatable {
             readOnly: true,
             attachmentsSupported: false
         )
+    }
+
+    public func withLookbackWindowDays(_ days: Int) -> Policy {
+        Policy(
+            maxLookbackDays: days,
+            defaultLookbackDays: days,
+            filterOTP: filterOTP,
+            filterShortCodes: filterShortCodes,
+            allowlistEnabled: allowlistEnabled,
+            allowedChatIdentifiers: allowedChatIdentifiers,
+            allowedHandles: allowedHandles,
+            blockedChatIdentifiers: blockedChatIdentifiers,
+            contactAliases: contactAliases,
+            maxLimit: maxLimit,
+            maxMessageChars: maxMessageChars
+        )
+    }
+
+    public static func save(_ policy: Policy, to url: URL) throws {
+        let fm = FileManager.default
+        let dir = url.deletingLastPathComponent()
+        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        var data = try encoder.encode(policy)
+        data.append(0x0A)
+        try data.write(to: url, options: .atomic)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     public static func normalizeIdentifier(_ raw: String) -> String {
@@ -269,6 +327,7 @@ public struct PolicySummary: Codable, Sendable, Equatable {
     public let readingEnabled: Bool
     public let maxLookbackDays: Int
     public let defaultLookbackDays: Int
+    public let unlimitedLookback: Bool
     public let filterOTP: Bool
     public let filterShortCodes: Bool
     public let allowlistEnabled: Bool
@@ -286,6 +345,7 @@ public struct PolicySummary: Codable, Sendable, Equatable {
         case readingEnabled = "reading_enabled"
         case maxLookbackDays = "max_lookback_days"
         case defaultLookbackDays = "default_lookback_days"
+        case unlimitedLookback = "unlimited_lookback"
         case filterOTP = "filter_otp"
         case filterShortCodes = "filter_short_codes"
         case allowlistEnabled = "allowlist_enabled"

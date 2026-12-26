@@ -143,6 +143,48 @@ struct MessagesStoreTests {
         #expect(!msgs.messages.contains { $0.text.contains("20天前") })
     }
 
+    @Test("Supports 1d, 7d, 30d, and unlimited (0 / all time) lookback presets while still filtering OTPs")
+    func lookbackPresets1d7d30dAndAll() throws {
+        let (tempDir, dbURL) = try makeSyntheticDB(now: fixedNow)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        // 1 day: excludes 2-day group message and 20-day message
+        let store1d = MessagesStore(dbPath: dbURL.path, policy: Policy.default.withLookbackWindowDays(1))
+        let msgs1d = try store1d.getMessages(now: fixedNow)
+        #expect(msgs1d.windowDays == 1)
+        #expect(!msgs1d.messages.contains { $0.text.contains("群里同步") })
+        #expect(!msgs1d.messages.contains { $0.text.contains("20天前") })
+
+        // 30 days: includes 20-day message, still blocks OTP
+        let store30d = MessagesStore(dbPath: dbURL.path, policy: Policy.default.withLookbackWindowDays(30))
+        let msgs30d = try store30d.getMessages(now: fixedNow)
+        #expect(msgs30d.windowDays == 30)
+        #expect(msgs30d.messages.contains { $0.text.contains("20天前") })
+        #expect(!msgs30d.messages.contains { $0.text.contains("验证码") })
+
+        // 0 (All time): windowDays == nil, since == nil, includes 20-day message, still blocks OTP
+        let policyAll = Policy.default.withLookbackWindowDays(0)
+        #expect(policyAll.isUnlimitedLookback)
+        #expect(policyAll.summary(source: "test").unlimitedLookback)
+        let storeAll = MessagesStore(dbPath: dbURL.path, policy: policyAll)
+        let msgsAll = try storeAll.getMessages(now: fixedNow)
+        #expect(msgsAll.windowDays == nil)
+        #expect(msgsAll.since == nil)
+        #expect(msgsAll.messages.contains { $0.text.contains("20天前") })
+        #expect(!msgsAll.messages.contains { $0.text.contains("验证码") })
+
+        // Caller can still optionally narrow days when Helper is set to All time
+        let narrowed = try storeAll.getMessages(days: 1, now: fixedNow)
+        #expect(narrowed.windowDays == 1)
+        #expect(!narrowed.messages.contains { $0.text.contains("20天前") })
+
+        // Policy.save round-trips unlimited policy cleanly
+        let savedURL = tempDir.appendingPathComponent("policy.json")
+        try Policy.save(policyAll, to: savedURL)
+        let reloaded = try Policy.load(explicitPath: savedURL.path)
+        #expect(reloaded.policy == policyAll)
+    }
+
     // MARK: - Synthetic WAL chat.db Builder
 
     @available(macOS, deprecated: 10.13)

@@ -40,9 +40,13 @@ mkdir -p "${APP_INSTALL_DIR}" "${CLI_INSTALL_DIR}" "${POLICY_DIR}" "${STATE_DIR}
 chmod 700 "${STATE_DIR}"
 
 rm -rf "${APP_PATH}"
-mkdir -p "${APP_PATH}/Contents/MacOS"
+mkdir -p "${APP_PATH}/Contents/MacOS" "${APP_PATH}/Contents/Resources"
 cp "${HELPER_BIN}" "${APP_PATH}/Contents/MacOS/MacMessageHelper"
 chmod 755 "${APP_PATH}/Contents/MacOS/MacMessageHelper"
+
+if [[ -f "${REPO_ROOT}/assets/AppIcon.icns" ]]; then
+  cp "${REPO_ROOT}/assets/AppIcon.icns" "${APP_PATH}/Contents/Resources/AppIcon.icns"
+fi
 
 cat > "${APP_PATH}/Contents/Info.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
@@ -53,6 +57,8 @@ cat > "${APP_PATH}/Contents/Info.plist" <<EOF
     <string>en</string>
     <key>CFBundleExecutable</key>
     <string>MacMessageHelper</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
     <key>CFBundleIdentifier</key>
     <string>${BUNDLE_ID}</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -93,6 +99,9 @@ else
   codesign --force --deep --sign - --identifier "${BUNDLE_ID}" "${APP_PATH}"
 fi
 codesign --verify --deep --strict "${APP_PATH}"
+# Refresh LaunchServices / Finder icon cache so the updated app icon appears immediately
+touch "${APP_PATH}"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "${APP_PATH}" >/dev/null 2>&1 || true
 
 echo "==> [4/6] Installing unprivileged MCP stdio binary to ${CLI_PATH}..."
 # Atomic replace via temp file + mv ensures a fresh inode on Apple Silicon so

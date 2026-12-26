@@ -23,9 +23,10 @@ MacMessageHelper.app  (由 launchd 独立拉起，独立签名 + 唯一持有 FD
 - **什么是 FDA？** FDA = **Full Disk Access（完全磁盘访问权限）**，位于 macOS `系统设置 → 隐私与安全性 → 完全磁盘访问权限`。
 - macOS TCC 校验的是**责任进程（Responsible Process）**而不是子进程。如果终端直接拉起 `stdio` MCP 脚本，必须给整个终端开 FDA。
 - 本项目将特权读取拆成独立签名的原生应用 `~/Applications/MacMessageHelper.app`，通过 `LaunchAgent` 由 `launchd` 独立启动，仅给该 Helper 授予 FDA；`agy`/`codex` 拉起的 `mac-message-mcp` 不需要任何 FDA 权限。
-- **顶部菜单栏一键总闸**：Helper 启动后会在 macOS 顶部菜单栏显示原生气泡图标（无 Dock 图标）：
+- **顶部菜单栏一键总闸 & 时间窗切换**：Helper 启动后会在 macOS 顶部菜单栏显示原生气泡图标（无 Dock 图标），并在 Finder/系统设置中配有专属 App 图标（[AppIcon.png](assets/AppIcon.png)）：
   - **实心气泡**：读取已开启；**带斜线气泡**：读取已暂停（所有 `list_chats` / `get_messages` / `search_messages` 请求直接返回 `READING_PAUSED`，完全不碰 `chat.db`，且 MCP/IPC 不提供远程恢复接口，只能由本机人工点击恢复）。
-  - **点击图标**：打开菜单切换「暂停读取 / 开启读取」、查看策略与 FDA 状态、热重载 `policy.json` 或安全退出 Helper（退出后 `launchd` 不会强制复活）。
+  - **时间窗快捷切换**：菜单栏可直接切换 **最近 1 天 / 最近 7 天 / 最近 30 天 / 所有时间（不限，对应 `max_lookback_days: 0`）**，即时生效并自动写回 `policy.json`。
+  - **点击图标**：打开菜单切换「暂停读取 / 开启读取」、调整时间窗、查看策略与 FDA 状态、热重载 `policy.json` 或安全退出 Helper（退出后 `launchd` 不会强制复活）。
   - **快捷切换**：按住 `⌥ (Option)` 点击菜单栏图标可直接一键切换「开启 / 暂停读取」。
 - Unix Socket 强制 `0700` 目录、`0600` 权限，且每次连接通过 `getpeereid()` 校验对端 UID 与当前用户一致。
 - **闭环提醒**：安装并确认 Helper 正常工作后，请撤销日常终端（如 Terminal / iTerm2 / Ghostty / `zellij`）的 FDA 权限，第一层隔离才真正闭合。
