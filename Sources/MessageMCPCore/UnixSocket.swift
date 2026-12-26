@@ -36,6 +36,9 @@ public final class UnixSocketServer: @unchecked Sendable {
     private let handler: @Sendable (IPCRequest) -> IPCResponse
     private let lock = NSLock()
     private var listenFD: Int32 = -1
+    private var boundDev: dev_t = 0
+    private var boundIno: ino_t = 0
+    private var hasBoundStat = false
     private var running = false
     private var acceptThread: Thread?
 
@@ -100,6 +103,9 @@ public final class UnixSocketServer: @unchecked Sendable {
 
         _ = chmod(socketPath, 0o600)
 
+        var boundStat = stat()
+        let gotBoundStat = (lstat(socketPath, &boundStat) == 0)
+
         guard listen(fd, 32) == 0 else {
             let err = errno
             close(fd)
@@ -109,6 +115,9 @@ public final class UnixSocketServer: @unchecked Sendable {
 
         lock.lock()
         listenFD = fd
+        boundDev = boundStat.st_dev
+        boundIno = boundStat.st_ino
+        hasBoundStat = gotBoundStat
         running = true
         lock.unlock()
 
@@ -126,6 +135,10 @@ public final class UnixSocketServer: @unchecked Sendable {
         running = false
         let fd = listenFD
         listenFD = -1
+        let expectedDev = boundDev
+        let expectedIno = boundIno
+        let checkInode = hasBoundStat
+        hasBoundStat = false
         lock.unlock()
 
         if fd >= 0 {
@@ -135,7 +148,10 @@ public final class UnixSocketServer: @unchecked Sendable {
         if wasRunning {
             var st = stat()
             if lstat(socketPath, &st) == 0 && (st.st_mode & S_IFMT) == S_IFSOCK {
-                _ = unlink(socketPath)
+                // Never unlink a newer instance's socket if another process replaced it.
+                if !checkInode || (st.st_dev == expectedDev && st.st_ino == expectedIno) {
+                    _ = unlink(socketPath)
+                }
             }
         }
     }

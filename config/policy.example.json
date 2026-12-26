@@ -2,7 +2,7 @@
   "max_lookback_days": 7,
   "default_lookback_days": 7,
   "filter_otp": true,
-  "filter_short_codes": true,
+  "filter_short_codes": false,
   "allowlist_enabled": false,
   "allowed_chat_identifiers": [],
   "allowed_handles": [],

@@ -30,11 +30,29 @@ public enum MessagesStoreError: Error, LocalizedError, Sendable {
     }
 }
 
+public enum SenderFilter: String, Codable, Sendable, Equatable {
+    case all
+    case known
+    case unknown
+
+    public func matches(chatIsFiltered: Int32) -> Bool {
+        switch self {
+        case .all:
+            return true
+        case .known:
+            return chatIsFiltered == 0
+        case .unknown:
+            return chatIsFiltered == 1
+        }
+    }
+}
+
 public struct ChatInfo: Codable, Sendable, Equatable {
     public let chatIdentifier: String
     public let displayName: String?
     public let service: String
     public let isGroup: Bool
+    public let isUnknownSender: Bool
     public let participants: [String]
     public let lastMessageAt: String
     public let messageCount: Int
@@ -44,6 +62,7 @@ public struct ChatInfo: Codable, Sendable, Equatable {
         case displayName = "display_name"
         case service
         case isGroup = "is_group"
+        case isUnknownSender = "is_unknown_sender"
         case participants
         case lastMessageAt = "last_message_at"
         case messageCount = "message_count"
@@ -56,6 +75,7 @@ public struct MessageItem: Codable, Sendable, Equatable {
     public let chatIdentifier: String
     public let chatDisplayName: String?
     public let isGroup: Bool
+    public let isUnknownSender: Bool
     public let sender: String
     public let senderAlias: String?
     public let isFromMe: Bool
@@ -69,6 +89,7 @@ public struct MessageItem: Codable, Sendable, Equatable {
         case chatIdentifier = "chat_identifier"
         case chatDisplayName = "chat_display_name"
         case isGroup = "is_group"
+        case isUnknownSender = "is_unknown_sender"
         case sender
         case senderAlias = "sender_alias"
         case isFromMe = "is_from_me"
@@ -151,6 +172,7 @@ public final class MessagesStore: Sendable {
     public func listChats(
         days: Int? = nil,
         limit: Int? = nil,
+        senderFilter: SenderFilter = .all,
         now: Date = Date()
     ) throws -> ListChatsResponse {
         let effectiveDays = policy.effectiveLookbackDays(requested: days)
@@ -162,6 +184,7 @@ public final class MessagesStore: Sendable {
         return try withReadOnlyDatabase { db in
             let participantsByChat = try Self.loadChatParticipants(db: db)
             let hasRetracted = Self.tableHasColumn(db: db, table: "message", column: "date_retracted")
+            let hasChatIsFiltered = Self.tableHasColumn(db: db, table: "chat", column: "is_filtered")
 
             let sql = """
             SELECT
@@ -175,7 +198,8 @@ public final class MessagesStore: Sendable {
                 c.ROWID AS chat_rowid,
                 c.chat_identifier,
                 COALESCE(c.display_name, '') AS chat_display_name,
-                COALESCE(c.style, 45) AS chat_style
+                COALESCE(c.style, 45) AS chat_style,
+                \(hasChatIsFiltered ? "COALESCE(c.is_filtered, 0)" : "0") AS chat_is_filtered
             FROM message m
             INNER JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
             INNER JOIN chat c ON c.ROWID = cmj.chat_id
@@ -205,6 +229,7 @@ public final class MessagesStore: Sendable {
                 var displayName: String?
                 var service: String
                 var isGroup: Bool
+                var isUnknownSender: Bool
                 var participants: [String]
                 var lastMessageDate: Date
                 var messageCount: Int
@@ -225,6 +250,11 @@ public final class MessagesStore: Sendable {
                 }
                 let rawDisplayName = Self.columnText(stmt, 9) ?? ""
                 let chatStyle = sqlite3_column_int(stmt, 10)
+                let chatIsFiltered = sqlite3_column_int(stmt, 11)
+
+                guard senderFilter.matches(chatIsFiltered: chatIsFiltered) else {
+                    continue
+                }
 
                 let participants = participantsByChat[chatRowId] ?? (chatStyle == 45 ? [chatIdentifier] : [])
                 let isGroup = (chatStyle == 43) || OTPFilter.isGroupChatIdentifier(chatIdentifier) || participants.count > 1
@@ -267,6 +297,7 @@ public final class MessagesStore: Sendable {
                         displayName: resolvedDisplayName,
                         service: service,
                         isGroup: isGroup,
+                        isUnknownSender: chatIsFiltered == 1,
                         participants: participants,
                         lastMessageDate: msgDate,
                         messageCount: 1
@@ -283,6 +314,7 @@ public final class MessagesStore: Sendable {
                         displayName: agg.displayName,
                         service: agg.service,
                         isGroup: agg.isGroup,
+                        isUnknownSender: agg.isUnknownSender,
                         participants: agg.participants,
                         lastMessageAt: Self.formatISO8601(agg.lastMessageDate),
                         messageCount: agg.messageCount
@@ -304,6 +336,7 @@ public final class MessagesStore: Sendable {
         after: String? = nil,
         before: String? = nil,
         limit: Int? = nil,
+        senderFilter: SenderFilter = .all,
         now: Date = Date()
     ) throws -> MessagesResponse {
         let effectiveDays = policy.effectiveLookbackDays(requested: days)
@@ -339,6 +372,7 @@ public final class MessagesStore: Sendable {
             afterDate: effectiveAfter,
             beforeDate: parsedBefore,
             searchQuery: nil,
+            senderFilter: senderFilter,
             limit: effectiveLimit
         )
 
@@ -355,6 +389,7 @@ public final class MessagesStore: Sendable {
         chatIdentifier: String? = nil,
         days: Int? = nil,
         limit: Int? = nil,
+        senderFilter: SenderFilter = .all,
         now: Date = Date()
     ) throws -> MessagesResponse {
         let trimmedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -374,6 +409,7 @@ public final class MessagesStore: Sendable {
             afterDate: effectiveAfter,
             beforeDate: now.addingTimeInterval(60),
             searchQuery: trimmedQuery,
+            senderFilter: senderFilter,
             limit: effectiveLimit
         )
 
@@ -390,6 +426,7 @@ public final class MessagesStore: Sendable {
         afterDate: Date,
         beforeDate: Date,
         searchQuery: String?,
+        senderFilter: SenderFilter,
         limit: Int
     ) throws -> [MessageItem] {
         let afterNano = Self.appleTimestampNanoseconds(from: afterDate)
@@ -398,6 +435,7 @@ public final class MessagesStore: Sendable {
         return try withReadOnlyDatabase { db in
             let participantsByChat = try Self.loadChatParticipants(db: db)
             let hasRetracted = Self.tableHasColumn(db: db, table: "message", column: "date_retracted")
+            let hasChatIsFiltered = Self.tableHasColumn(db: db, table: "chat", column: "is_filtered")
 
             let sql = """
             SELECT
@@ -412,7 +450,8 @@ public final class MessagesStore: Sendable {
                 c.ROWID AS chat_rowid,
                 c.chat_identifier,
                 COALESCE(c.display_name, '') AS chat_display_name,
-                COALESCE(c.style, 45) AS chat_style
+                COALESCE(c.style, 45) AS chat_style,
+                \(hasChatIsFiltered ? "COALESCE(c.is_filtered, 0)" : "0") AS chat_is_filtered
             FROM message m
             INNER JOIN chat_message_join cmj ON cmj.message_id = m.ROWID
             INNER JOIN chat c ON c.ROWID = cmj.chat_id
@@ -459,6 +498,11 @@ public final class MessagesStore: Sendable {
                 }
                 let rawDisplayName = Self.columnText(stmt, 10) ?? ""
                 let chatStyle = sqlite3_column_int(stmt, 11)
+                let chatIsFiltered = sqlite3_column_int(stmt, 12)
+
+                guard senderFilter.matches(chatIsFiltered: chatIsFiltered) else {
+                    continue
+                }
 
                 if let targetNormalizedChat {
                     if Policy.normalizeIdentifier(chatIdentifier) != targetNormalizedChat {
@@ -518,6 +562,7 @@ public final class MessagesStore: Sendable {
                         chatIdentifier: chatIdentifier,
                         chatDisplayName: chatDisplayName,
                         isGroup: isGroup,
+                        isUnknownSender: chatIsFiltered == 1,
                         sender: senderLabel,
                         senderAlias: senderAlias,
                         isFromMe: isFromMe,

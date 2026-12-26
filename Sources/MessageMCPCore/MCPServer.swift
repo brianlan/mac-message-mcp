@@ -188,6 +188,22 @@ public final class MCPServer: Sendable {
 
         let args = obj["arguments"]?.objectValue ?? [:]
 
+        let parsedSenderFilter: SenderFilter?
+        if let rawFilter = args["sender_filter"]?.stringValue {
+            guard let filter = SenderFilter(rawValue: rawFilter.lowercased()) else {
+                return .success(
+                    id: id,
+                    result: toolResult(
+                        text: "Error: invalid 'sender_filter' value '\(rawFilter)'. Must be one of: all, known, unknown.",
+                        isError: true
+                    )
+                )
+            }
+            parsedSenderFilter = filter
+        } else {
+            parsedSenderFilter = nil
+        }
+
         let ipcRequest: IPCRequest
         switch toolName {
         case "get_policy":
@@ -198,7 +214,8 @@ public final class MCPServer: Sendable {
                 method: "list_chats",
                 listChats: ListChatsParams(
                     days: args["days"]?.intValue,
-                    limit: args["limit"]?.intValue
+                    limit: args["limit"]?.intValue,
+                    senderFilter: parsedSenderFilter
                 )
             )
 
@@ -210,7 +227,8 @@ public final class MCPServer: Sendable {
                     days: args["days"]?.intValue,
                     after: args["after"]?.stringValue,
                     before: args["before"]?.stringValue,
-                    limit: args["limit"]?.intValue
+                    limit: args["limit"]?.intValue,
+                    senderFilter: parsedSenderFilter
                 )
             )
 
@@ -225,7 +243,8 @@ public final class MCPServer: Sendable {
                     query: query,
                     chatIdentifier: args["chat_identifier"]?.stringValue,
                     days: args["days"]?.intValue,
-                    limit: args["limit"]?.intValue
+                    limit: args["limit"]?.intValue,
+                    senderFilter: parsedSenderFilter
                 )
             )
 
@@ -292,6 +311,12 @@ public final class MCPServer: Sendable {
         "openWorldHint": .bool(false)
     ])
 
+    private static let senderFilterSchema: JSONValue = .object([
+        "type": .string("string"),
+        "enum": .array([.string("all"), .string("known"), .string("unknown")]),
+        "description": .string("Filter by Apple Messages sender bucket: 'all' (default), 'known' (Known Senders, is_filtered=0), or 'unknown' (Unknown Senders, is_filtered=1).")
+    ])
+
     public static func toolDefinitions() -> [JSONValue] {
         [
             .object([
@@ -319,7 +344,8 @@ public final class MCPServer: Sendable {
                             "type": .string("integer"),
                             "description": .string("Maximum number of chats to return (clamped to helper max_limit)."),
                             "minimum": .int(1)
-                        ])
+                        ]),
+                        "sender_filter": senderFilterSchema
                     ]),
                     "additionalProperties": .bool(false)
                 ]),
@@ -327,7 +353,7 @@ public final class MCPServer: Sendable {
             ]),
             .object([
                 "name": .string("get_messages"),
-                "description": .string("Read recent Apple Messages text within the configured time window, optionally filtered by chat_identifier and ISO-8601 time bounds (read-only; attributedBody decoded, OTPs and attachments excluded)."),
+                "description": .string("Read recent Apple Messages text within the configured time window, optionally filtered by chat_identifier, sender_filter (known/unknown), and ISO-8601 time bounds (read-only; attributedBody decoded, OTPs and attachments excluded)."),
                 "inputSchema": .object([
                     "type": .string("object"),
                     "properties": .object([
@@ -352,7 +378,8 @@ public final class MCPServer: Sendable {
                             "type": .string("integer"),
                             "description": .string("Maximum number of messages to return (newest first, clamped to helper max_limit)."),
                             "minimum": .int(1)
-                        ])
+                        ]),
+                        "sender_filter": senderFilterSchema
                     ]),
                     "additionalProperties": .bool(false)
                 ]),
@@ -381,7 +408,8 @@ public final class MCPServer: Sendable {
                             "type": .string("integer"),
                             "description": .string("Maximum number of matching messages to return (newest first, clamped to helper max_limit)."),
                             "minimum": .int(1)
-                        ])
+                        ]),
+                        "sender_filter": senderFilterSchema
                     ]),
                     "required": .array([.string("query")]),
                     "additionalProperties": .bool(false)

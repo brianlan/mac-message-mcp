@@ -12,6 +12,7 @@ struct MessagesStoreTests {
         let (tempDir, dbURL) = try makeSyntheticDB(now: fixedNow)
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
+        // Default policy: filterOTP = true, filterShortCodes = false
         let store = MessagesStore(dbPath: dbURL.path, policy: .default)
         try store.checkAccess()
 
@@ -19,8 +20,15 @@ struct MessagesStoreTests {
         let chatsResp = try store.listChats(days: 365, limit: 50, now: fixedNow)
         #expect(chatsResp.windowDays == 7)
 
+        // Expected visible chats:
+        // - +8613800138000 (known)
+        // - chat999000111 (known group)
+        // - 10690002 (unknown short code with non-OTP delivery notice)
+        // Excluded:
+        // - 10690001 (unknown short code whose only message is OTP)
+        // - +8613900000001 (only message is 20 days old)
         let chatIds = Set(chatsResp.chats.map(\.chatIdentifier))
-        #expect(chatIds == ["+8613800138000", "chat999000111"])
+        #expect(chatIds == ["+8613800138000", "chat999000111", "10690002"])
 
         let msgsResp = try store.getMessages(days: 365, limit: 50, now: fixedNow)
         #expect(msgsResp.windowDays == 7)
@@ -29,13 +37,57 @@ struct MessagesStoreTests {
         #expect(texts.contains("明天上午十点评审新架构"))
         #expect(texts.contains("收到，我先把文档发你"))
         #expect(texts.contains("群里同步一下进度"))
+        #expect(texts.contains("【顺丰速运】您的包裹已派送至丰巢柜，取件码 882910"))
 
         #expect(!texts.contains { $0.contains("20天前") })
         #expect(!texts.contains { $0.contains("验证码") })
         #expect(!texts.contains { $0.contains("482910") })
         #expect(!texts.contains { $0.contains("已撤回") })
         #expect(!texts.contains { $0.contains("Loved") })
-        #expect(msgsResp.count == 3)
+        #expect(msgsResp.count == 4)
+    }
+
+    @Test("Filters by known vs unknown senders and marks is_unknown_sender accurately")
+    func senderFilterKnownVsUnknown() throws {
+        let (tempDir, dbURL) = try makeSyntheticDB(now: fixedNow)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = MessagesStore(dbPath: dbURL.path, policy: .default)
+
+        // Unknown Senders only (chat.is_filtered == 1)
+        let unknownChats = try store.listChats(senderFilter: .unknown, now: fixedNow)
+        #expect(unknownChats.count == 1)
+        #expect(unknownChats.chats.first?.chatIdentifier == "10690002")
+        #expect(unknownChats.chats.first?.isUnknownSender == true)
+
+        let unknownMsgs = try store.getMessages(senderFilter: .unknown, now: fixedNow)
+        #expect(unknownMsgs.count == 1)
+        #expect(unknownMsgs.messages.first?.isUnknownSender == true)
+        #expect(unknownMsgs.messages.first?.text.contains("顺丰速运") == true)
+
+        // Known Senders only (chat.is_filtered == 0)
+        let knownChats = try store.listChats(senderFilter: .known, now: fixedNow)
+        let knownChatIds = Set(knownChats.chats.map(\.chatIdentifier))
+        #expect(knownChatIds == ["+8613800138000", "chat999000111"])
+        #expect(knownChats.chats.allSatisfy { !$0.isUnknownSender })
+
+        let knownSearch = try store.searchMessages(query: "顺丰", senderFilter: .known, now: fixedNow)
+        #expect(knownSearch.count == 0)
+
+        let unknownSearch = try store.searchMessages(query: "顺丰", senderFilter: .unknown, now: fixedNow)
+        #expect(unknownSearch.count == 1)
+    }
+
+    @Test("Strict filterShortCodes policy blocks non-OTP short-code senders when enabled")
+    func strictShortCodeFilterBlocksWhenEnabled() throws {
+        let (tempDir, dbURL) = try makeSyntheticDB(now: fixedNow)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let strictPolicy = Policy(filterOTP: true, filterShortCodes: true)
+        let store = MessagesStore(dbPath: dbURL.path, policy: strictPolicy)
+
+        let unknownMsgs = try store.getMessages(senderFilter: .unknown, now: fixedNow)
+        #expect(unknownMsgs.count == 0)
     }
 
     @Test("Search matches decoded attributedBody and never leaks OTP messages")
@@ -65,7 +117,7 @@ struct MessagesStoreTests {
             maxLookbackDays: 7,
             defaultLookbackDays: 7,
             filterOTP: true,
-            filterShortCodes: true,
+            filterShortCodes: false,
             allowlistEnabled: true,
             allowedChatIdentifiers: ["+8613800138000"],
             contactAliases: ["+8613800138000": "Alice"]
@@ -117,7 +169,8 @@ struct MessagesStoreTests {
             style INTEGER,
             chat_identifier TEXT,
             service_name TEXT,
-            display_name TEXT
+            display_name TEXT,
+            is_filtered INTEGER DEFAULT 0
         );
         CREATE TABLE message (
             ROWID INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -149,13 +202,15 @@ struct MessagesStoreTests {
         exec(db, "INSERT INTO handle (ROWID, id, service) VALUES (2, '10690001', 'SMS');")
         exec(db, "INSERT INTO handle (ROWID, id, service) VALUES (3, '+8613900000001', 'iMessage');")
         exec(db, "INSERT INTO handle (ROWID, id, service) VALUES (4, 'bob@icloud.com', 'iMessage');")
+        exec(db, "INSERT INTO handle (ROWID, id, service) VALUES (5, '10690002', 'SMS');")
 
-        exec(db, "INSERT INTO chat (ROWID, guid, style, chat_identifier, service_name, display_name) VALUES (1, 'iMessage;-;+8613800138000', 45, '+8613800138000', 'iMessage', '');")
-        exec(db, "INSERT INTO chat (ROWID, guid, style, chat_identifier, service_name, display_name) VALUES (2, 'SMS;-;10690001', 45, '10690001', 'SMS', '');")
-        exec(db, "INSERT INTO chat (ROWID, guid, style, chat_identifier, service_name, display_name) VALUES (3, 'iMessage;-;+8613900000001', 45, '+8613900000001', 'iMessage', '');")
-        exec(db, "INSERT INTO chat (ROWID, guid, style, chat_identifier, service_name, display_name) VALUES (4, 'iMessage;+;chat999000111', 43, 'chat999000111', 'iMessage', 'Project Sync');")
+        exec(db, "INSERT INTO chat (ROWID, guid, style, chat_identifier, service_name, display_name, is_filtered) VALUES (1, 'iMessage;-;+8613800138000', 45, '+8613800138000', 'iMessage', '', 0);")
+        exec(db, "INSERT INTO chat (ROWID, guid, style, chat_identifier, service_name, display_name, is_filtered) VALUES (2, 'SMS;-;10690001', 45, '10690001', 'SMS', '', 1);")
+        exec(db, "INSERT INTO chat (ROWID, guid, style, chat_identifier, service_name, display_name, is_filtered) VALUES (3, 'iMessage;-;+8613900000001', 45, '+8613900000001', 'iMessage', '', 0);")
+        exec(db, "INSERT INTO chat (ROWID, guid, style, chat_identifier, service_name, display_name, is_filtered) VALUES (4, 'iMessage;+;chat999000111', 43, 'chat999000111', 'iMessage', 'Project Sync', 0);")
+        exec(db, "INSERT INTO chat (ROWID, guid, style, chat_identifier, service_name, display_name, is_filtered) VALUES (5, 'SMS;-;10690002', 45, '10690002', 'SMS', '', 1);")
 
-        exec(db, "INSERT INTO chat_handle_join VALUES (1, 1), (2, 2), (3, 3), (4, 1), (4, 4);")
+        exec(db, "INSERT INTO chat_handle_join VALUES (1, 1), (2, 2), (3, 3), (4, 1), (4, 4), (5, 5);")
 
         func nanoDaysAgo(_ days: Double) -> Int64 {
             MessagesStore.appleTimestampNanoseconds(from: now.addingTimeInterval(-days * 86_400))
@@ -216,6 +271,12 @@ struct MessagesStoreTests {
             attributedBody: nil,
             date: nanoDaysAgo(0.15),
             dateRetracted: nanoDaysAgo(0.14)
+        )
+        insertMessage(
+            db, id: 10, chatId: 5, handleId: 5, isFromMe: 0,
+            text: nil,
+            attributedBody: NSArchiver.archivedData(withRootObject: NSAttributedString(string: "【顺丰速运】您的包裹已派送至丰巢柜，取件码 882910")),
+            date: nanoDaysAgo(0.25)
         )
 
         return (tempDir, url)

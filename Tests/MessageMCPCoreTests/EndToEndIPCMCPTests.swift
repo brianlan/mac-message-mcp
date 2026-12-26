@@ -71,6 +71,15 @@ struct EndToEndIPCMCPTests {
         let searchObj = try JSONDecoder().decode(JSONRPCResponse.self, from: searchResp)
         let searchText = extractToolText(searchObj)
         #expect(searchText.contains("下午三点喝咖啡"))
+
+        // 6. tools/call get_messages with sender_filter="unknown"
+        let unknownReq = #"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"get_messages","arguments":{"sender_filter":"unknown"}}}"#
+        let unknownResp = try #require(mcp.handleLine(Data(unknownReq.utf8)))
+        let unknownObj = try JSONDecoder().decode(JSONRPCResponse.self, from: unknownResp)
+        let unknownText = extractToolText(unknownObj)
+        #expect(unknownText.contains("您的航班已值机"))
+        #expect(unknownText.contains("\"is_unknown_sender\" : true"))
+        #expect(!unknownText.contains("下午三点喝咖啡"))
     }
 
     private func extractToolText(_ response: JSONRPCResponse) -> String {
@@ -90,15 +99,20 @@ struct EndToEndIPCMCPTests {
         let sql = """
         PRAGMA journal_mode = WAL;
         CREATE TABLE handle (ROWID INTEGER PRIMARY KEY, id TEXT, service TEXT);
-        CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, guid TEXT, style INTEGER, chat_identifier TEXT, service_name TEXT, display_name TEXT);
+        CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, guid TEXT, style INTEGER, chat_identifier TEXT, service_name TEXT, display_name TEXT, is_filtered INTEGER DEFAULT 0);
         CREATE TABLE message (ROWID INTEGER PRIMARY KEY, guid TEXT, text TEXT, attributedBody BLOB, handle_id INTEGER, service TEXT, date INTEGER, is_from_me INTEGER DEFAULT 0, is_system_message INTEGER DEFAULT 0, item_type INTEGER DEFAULT 0, associated_message_type INTEGER DEFAULT 0);
         CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER, message_date INTEGER);
         CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);
         INSERT INTO handle VALUES (1, '+8613800001111', 'iMessage');
-        INSERT INTO chat VALUES (1, 'iMessage;-;+8613800001111', 45, '+8613800001111', 'iMessage', '');
+        INSERT INTO handle VALUES (2, '95539', 'SMS');
+        INSERT INTO chat VALUES (1, 'iMessage;-;+8613800001111', 45, '+8613800001111', 'iMessage', '', 0);
+        INSERT INTO chat VALUES (2, 'SMS;-;95539', 45, '95539', 'SMS', '', 1);
         INSERT INTO chat_handle_join VALUES (1, 1);
+        INSERT INTO chat_handle_join VALUES (2, 2);
         INSERT INTO message (ROWID, guid, text, handle_id, service, date, is_from_me) VALUES (1, 'm-1', '下午三点喝咖啡？', 1, 'iMessage', \(nowNano), 0);
+        INSERT INTO message (ROWID, guid, text, handle_id, service, date, is_from_me) VALUES (2, 'm-2', '【南航】您的航班已值机成功', 2, 'SMS', \(nowNano), 0);
         INSERT INTO chat_message_join VALUES (1, 1, \(nowNano));
+        INSERT INTO chat_message_join VALUES (2, 2, \(nowNano));
         """
         #expect(sqlite3_exec(db, sql, nil, nil, nil) == SQLITE_OK)
     }

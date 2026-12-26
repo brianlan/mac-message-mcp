@@ -28,9 +28,10 @@ MacMessageHelper.app  (由 launchd 独立拉起，独立签名 + 唯一持有 FD
 
 ### 第二层：数据最小化（在 Helper 内强制执行）
 - **时间窗硬上限**：默认仅允许读取过去 **7 天**（`max_lookback_days: 7`）内的消息。即使 MCP 调用方传入 `days: 365` 或更早的 `after`，Helper 也会强制截断到最近 7 天。
-- **自动剔除验证码与短号短信**：先用纯 Swift `typedstream` 解析器解码 `attributedBody`（不调用不安全的 `NSUnarchiver`），再执行：
-  - 发件人过滤：`106*`、3~6 位短号（如 `10086`、`95533`、`22000`）、字母发件人（如 `Google`、`APPLE`）等自动短信通道。
-  - 内容过滤：中英文常见验证码/OTP 规则（如“验证码”“校验码”“verification code”“OTP”“G-123456”等）。
+- **自动剔除验证码（可选叠加短号过滤）**：先用纯 Swift `typedstream` 解析器解码 `attributedBody`（不调用不安全的 `NSUnarchiver`），再执行：
+  - 内容过滤（默认开启 `filter_otp: true`）：中英文常见验证码/OTP 规则（如“验证码”“校验码”“verification code”“OTP”“G-123456”等），同时保留快递取件码、航班、账单等非验证码通知。
+  - 短号过滤（默认关闭 `filter_short_codes: false`，可按需开启）：开启后一并拦截 `106*`、3~6 位短号（如 `10086`、`95533`、`22000`）、字母发件人等服务号。
+- **支持 Unknown Senders 筛选**：`list_chats`、`get_messages`、`search_messages` 均支持可选参数 `sender_filter`（`"all"` / `"known"` / `"unknown"`），返回结果包含 `is_unknown_sender` 标记（对应 `chat.is_filtered == 1`）。
 - **可选白名单/黑名单**：默认不启用按手机号/ID 的白名单（`allowlist_enabled: false`），随时可在 `policy.json` 按需开启或配置 `blocked_chat_identifiers`、`contact_aliases`。
 - **不支持附件**：不访问 `~/Library/Messages/Attachments`，自动剔除 `U+FFFC` 附件占位符及纯附件空消息。
 
@@ -103,7 +104,7 @@ codex mcp add imessage -- ~/.local/bin/mac-message-mcp
   "max_lookback_days": 7,
   "default_lookback_days": 7,
   "filter_otp": true,
-  "filter_short_codes": true,
+  "filter_short_codes": false,
   "allowlist_enabled": false,
   "allowed_chat_identifiers": [],
   "allowed_handles": [],

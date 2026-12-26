@@ -29,10 +29,18 @@ public struct IPCRequest: Codable, Sendable {
 public struct ListChatsParams: Codable, Sendable {
     public let days: Int?
     public let limit: Int?
+    public let senderFilter: SenderFilter?
 
-    public init(days: Int? = nil, limit: Int? = nil) {
+    public init(days: Int? = nil, limit: Int? = nil, senderFilter: SenderFilter? = nil) {
         self.days = days
         self.limit = limit
+        self.senderFilter = senderFilter
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case days
+        case limit
+        case senderFilter = "sender_filter"
     }
 }
 
@@ -42,19 +50,22 @@ public struct GetMessagesParams: Codable, Sendable {
     public let after: String?
     public let before: String?
     public let limit: Int?
+    public let senderFilter: SenderFilter?
 
     public init(
         chatIdentifier: String? = nil,
         days: Int? = nil,
         after: String? = nil,
         before: String? = nil,
-        limit: Int? = nil
+        limit: Int? = nil,
+        senderFilter: SenderFilter? = nil
     ) {
         self.chatIdentifier = chatIdentifier
         self.days = days
         self.after = after
         self.before = before
         self.limit = limit
+        self.senderFilter = senderFilter
     }
 
     enum CodingKeys: String, CodingKey {
@@ -63,6 +74,7 @@ public struct GetMessagesParams: Codable, Sendable {
         case after
         case before
         case limit
+        case senderFilter = "sender_filter"
     }
 }
 
@@ -71,17 +83,20 @@ public struct SearchMessagesParams: Codable, Sendable {
     public let chatIdentifier: String?
     public let days: Int?
     public let limit: Int?
+    public let senderFilter: SenderFilter?
 
     public init(
         query: String,
         chatIdentifier: String? = nil,
         days: Int? = nil,
-        limit: Int? = nil
+        limit: Int? = nil,
+        senderFilter: SenderFilter? = nil
     ) {
         self.query = query
         self.chatIdentifier = chatIdentifier
         self.days = days
         self.limit = limit
+        self.senderFilter = senderFilter
     }
 
     enum CodingKeys: String, CodingKey {
@@ -89,6 +104,7 @@ public struct SearchMessagesParams: Codable, Sendable {
         case chatIdentifier = "chat_identifier"
         case days
         case limit
+        case senderFilter = "sender_filter"
     }
 }
 
@@ -163,7 +179,11 @@ public final class HelperRequestHandler: Sendable {
                 return .success(policy: store.policy.summary(source: store.policySource))
             case "list_chats":
                 let params = request.listChats ?? ListChatsParams()
-                let result = try store.listChats(days: params.days, limit: params.limit)
+                let result = try store.listChats(
+                    days: params.days,
+                    limit: params.limit,
+                    senderFilter: params.senderFilter ?? .all
+                )
                 return .success(chats: result)
             case "get_messages":
                 let params = request.getMessages ?? GetMessagesParams()
@@ -172,7 +192,8 @@ public final class HelperRequestHandler: Sendable {
                     days: params.days,
                     after: params.after,
                     before: params.before,
-                    limit: params.limit
+                    limit: params.limit,
+                    senderFilter: params.senderFilter ?? .all
                 )
                 return .success(messages: result)
             case "search_messages":
@@ -183,7 +204,8 @@ public final class HelperRequestHandler: Sendable {
                     query: params.query,
                     chatIdentifier: params.chatIdentifier,
                     days: params.days,
-                    limit: params.limit
+                    limit: params.limit,
+                    senderFilter: params.senderFilter ?? .all
                 )
                 return .success(messages: result)
             default:

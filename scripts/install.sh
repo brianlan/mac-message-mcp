@@ -11,9 +11,11 @@ CLI_PATH="${CLI_INSTALL_DIR}/mac-message-mcp"
 POLICY_DIR="${HOME}/.config/mac-message-mcp"
 POLICY_PATH="${POLICY_DIR}/policy.json"
 STATE_DIR="${HOME}/.local/state/mac-message-mcp"
+SOCKET_PATH="${STATE_DIR}/helper.sock"
 LOG_DIR="${HOME}/Library/Logs/MacMessageMCP"
 LAUNCH_AGENTS_DIR="${HOME}/Library/LaunchAgents"
 PLIST_PATH="${LAUNCH_AGENTS_DIR}/${BUNDLE_ID}.plist"
+UID_NUM="$(id -u)"
 
 echo "==> [1/6] Building release binaries with SwiftPM..."
 cd "${REPO_ROOT}"
@@ -28,7 +30,12 @@ if [[ ! -x "${HELPER_BIN}" || ! -x "${MCP_BIN}" ]]; then
   exit 1
 fi
 
-echo "==> [2/6] Packaging ${APP_PATH}..."
+echo "==> [2/6] Stopping existing helper and packaging ${APP_PATH}..."
+launchctl bootout "gui/${UID_NUM}" "${PLIST_PATH}" >/dev/null 2>&1 || true
+# Also stop any stray manually/Finder-launched MacMessageHelper instance
+pkill -x MacMessageHelper >/dev/null 2>&1 || true
+sleep 0.3
+
 mkdir -p "${APP_INSTALL_DIR}" "${CLI_INSTALL_DIR}" "${POLICY_DIR}" "${STATE_DIR}" "${LOG_DIR}" "${LAUNCH_AGENTS_DIR}"
 chmod 700 "${STATE_DIR}"
 
@@ -76,7 +83,12 @@ fi
 
 if [[ -n "${SIGN_IDENTITY}" ]]; then
   echo "    Using signing identity: ${SIGN_IDENTITY}"
-  codesign --force --deep --options runtime --sign "${SIGN_IDENTITY}" --identifier "${BUNDLE_ID}" "${APP_PATH}"
+  if [[ "${SIGN_IDENTITY}" == Developer\ ID\ Application:* ]]; then
+    codesign --force --deep --options runtime --sign "${SIGN_IDENTITY}" --identifier "${BUNDLE_ID}" "${APP_PATH}"
+  else
+    # Local Apple Development cert: omit online timestamp/notarization runtime flags to avoid offline stalls
+    codesign --force --deep --timestamp=none --sign "${SIGN_IDENTITY}" --identifier "${BUNDLE_ID}" "${APP_PATH}"
+  fi
 else
   echo "    WARNING: No Apple Development certificate found; falling back to ad-hoc signing (-)." >&2
   echo "    Note: With ad-hoc signing, macOS TCC may require re-granting Full Disk Access after rebuilds." >&2
@@ -85,14 +97,23 @@ fi
 codesign --verify --deep --strict "${APP_PATH}"
 
 echo "==> [4/6] Installing unprivileged MCP stdio binary to ${CLI_PATH}..."
-cp "${MCP_BIN}" "${CLI_PATH}"
-chmod 755 "${CLI_PATH}"
+# Atomic replace via temp file + mv ensures a fresh inode on Apple Silicon so
+# kernel code-signature page caches from a prior binary never trigger SIGKILL (137).
+CLI_TMP="${CLI_PATH}.tmp.$$"
+cp "${MCP_BIN}" "${CLI_TMP}"
+chmod 755 "${CLI_TMP}"
+if [[ -n "${SIGN_IDENTITY}" ]]; then
+  codesign --force --timestamp=none --sign "${SIGN_IDENTITY}" --identifier "com.brianlan.mac-message-mcp.cli" "${CLI_TMP}"
+else
+  codesign --force --sign - --identifier "com.brianlan.mac-message-mcp.cli" "${CLI_TMP}"
+fi
+mv -f "${CLI_TMP}" "${CLI_PATH}"
 
 echo "==> [5/6] Ensuring default policy file at ${POLICY_PATH}..."
 if [[ ! -f "${POLICY_PATH}" ]]; then
   cp "${REPO_ROOT}/config/policy.example.json" "${POLICY_PATH}"
   chmod 600 "${POLICY_PATH}"
-  echo "    Created default policy: ${POLICY_PATH} (7-day window, OTP/short-code filtering ON, allowlist OFF)"
+  echo "    Created default policy: ${POLICY_PATH} (7-day window, OTP filtering ON, short-code filtering OFF, allowlist OFF)"
 else
   echo "    Keeping existing policy: ${POLICY_PATH}"
 fi
@@ -123,12 +144,16 @@ cat > "${PLIST_PATH}" <<EOF
 </plist>
 EOF
 
-UID_NUM="$(id -u)"
-launchctl bootout "gui/${UID_NUM}" "${PLIST_PATH}" >/dev/null 2>&1 || true
 launchctl bootstrap "gui/${UID_NUM}" "${PLIST_PATH}"
-launchctl kickstart -k "gui/${UID_NUM}/${BUNDLE_ID}" >/dev/null 2>&1 || true
 
-sleep 0.5
+# Wait briefly for the Helper to bind its Unix socket (newly re-signed binaries may take ~2-4s on first launch)
+for _ in $(seq 1 30); do
+  if [[ -S "${SOCKET_PATH}" ]]; then
+    break
+  fi
+  sleep 0.2
+done
+
 echo ""
 echo "Installation complete!"
 echo "  Helper App   : ${APP_PATH}"
