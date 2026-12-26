@@ -120,15 +120,22 @@ public struct IPCErrorPayload: Codable, Sendable, Equatable {
 
 public struct PingPayload: Codable, Sendable, Equatable {
     public let status: String
+    public let readingEnabled: Bool
     public let helperVersion: String
 
-    public init(status: String = "ok", helperVersion: String = BuildInfo.version) {
+    public init(
+        status: String = "ok",
+        readingEnabled: Bool = true,
+        helperVersion: String = BuildInfo.version
+    ) {
         self.status = status
+        self.readingEnabled = readingEnabled
         self.helperVersion = helperVersion
     }
 
     enum CodingKeys: String, CodingKey {
         case status
+        case readingEnabled = "reading_enabled"
         case helperVersion = "helper_version"
     }
 }
@@ -163,21 +170,83 @@ public struct IPCResponse: Codable, Sendable, Equatable {
 }
 
 /// Dispatches IPC requests against a `MessagesStore` (used exclusively inside `MacMessageHelper`).
-public final class HelperRequestHandler: Sendable {
-    public let store: MessagesStore
+///
+/// Holds an in-process, lock-protected human pause switch (`readingEnabled`).
+/// Note: Intentionally exposes NO IPC method to toggle or resume reading — only the local
+/// user interacting with the macOS menu bar UI may pause or resume message access.
+public final class HelperRequestHandler: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _store: MessagesStore
+    private var _readingEnabled: Bool
 
-    public init(store: MessagesStore) {
-        self.store = store
+    public init(store: MessagesStore, readingEnabled: Bool = true) {
+        self._store = store
+        self._readingEnabled = readingEnabled
+    }
+
+    public var isReadingEnabled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return _readingEnabled
+    }
+
+    public var currentStore: MessagesStore {
+        lock.lock()
+        defer { lock.unlock() }
+        return _store
+    }
+
+    public func setReadingEnabled(_ enabled: Bool) {
+        lock.lock()
+        _readingEnabled = enabled
+        lock.unlock()
+    }
+
+    @discardableResult
+    public func toggleReading() -> Bool {
+        lock.lock()
+        _readingEnabled.toggle()
+        let next = _readingEnabled
+        lock.unlock()
+        return next
+    }
+
+    public func updateStore(_ newStore: MessagesStore) {
+        lock.lock()
+        _store = newStore
+        lock.unlock()
+    }
+
+    public func currentPolicySummary() -> PolicySummary {
+        lock.lock()
+        let store = _store
+        let enabled = _readingEnabled
+        lock.unlock()
+        return store.policy.summary(source: store.policySource, readingEnabled: enabled)
     }
 
     public func handle(_ request: IPCRequest) -> IPCResponse {
+        lock.lock()
+        let store = _store
+        let readingEnabled = _readingEnabled
+        lock.unlock()
+
         do {
             switch request.method {
             case "ping":
-                return .success(ping: PingPayload())
+                return .success(ping: PingPayload(
+                    status: readingEnabled ? "ok" : "paused",
+                    readingEnabled: readingEnabled
+                ))
             case "get_policy":
-                return .success(policy: store.policy.summary(source: store.policySource))
+                return .success(policy: store.policy.summary(
+                    source: store.policySource,
+                    readingEnabled: readingEnabled
+                ))
             case "list_chats":
+                guard readingEnabled else {
+                    return Self.pausedResponse()
+                }
                 let params = request.listChats ?? ListChatsParams()
                 let result = try store.listChats(
                     days: params.days,
@@ -186,6 +255,9 @@ public final class HelperRequestHandler: Sendable {
                 )
                 return .success(chats: result)
             case "get_messages":
+                guard readingEnabled else {
+                    return Self.pausedResponse()
+                }
                 let params = request.getMessages ?? GetMessagesParams()
                 let result = try store.getMessages(
                     chatIdentifier: params.chatIdentifier,
@@ -197,6 +269,9 @@ public final class HelperRequestHandler: Sendable {
                 )
                 return .success(messages: result)
             case "search_messages":
+                guard readingEnabled else {
+                    return Self.pausedResponse()
+                }
                 guard let params = request.searchMessages else {
                     return .failure(code: "INVALID_PARAMETER", message: "Missing search_messages parameters")
                 }
@@ -216,5 +291,12 @@ public final class HelperRequestHandler: Sendable {
         } catch {
             return .failure(code: "INTERNAL_ERROR", message: error.localizedDescription)
         }
+    }
+
+    private static func pausedResponse() -> IPCResponse {
+        .failure(
+            code: "READING_PAUSED",
+            message: "Apple Messages reading is currently paused from the MacMessageHelper menu bar. Click the menu bar icon and choose '开启读取' (Resume Reading) to allow access."
+        )
     }
 }

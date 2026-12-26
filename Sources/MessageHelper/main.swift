@@ -1,3 +1,4 @@
+import AppKit
 import Darwin
 import Foundation
 import MessageMCPCore
@@ -14,6 +15,8 @@ struct HelperCLIOptions {
     var dbPath: String = ProcessInfo.processInfo.environment["MAC_MESSAGE_MCP_DB"] ?? Policy.defaultMessagesDBPath
     var policyPath: String? = ProcessInfo.processInfo.environment["MAC_MESSAGE_MCP_POLICY"]
     var checkOnly: Bool = false
+    var headless: Bool = false
+    var startPaused: Bool = false
     var showHelp: Bool = false
 }
 
@@ -39,6 +42,10 @@ func parseArgs(_ args: [String]) -> HelperCLIOptions {
             }
         case "--check":
             opts.checkOnly = true
+        case "--headless":
+            opts.headless = true
+        case "--start-paused":
+            opts.startPaused = true
         case "-h", "--help":
             opts.showHelp = true
         default:
@@ -60,6 +67,8 @@ private func printUsage() {
       --socket <path>   Unix domain socket path (default: ~/.local/state/mac-message-mcp/helper.sock)
       --db <path>       Messages SQLite database path (default: ~/Library/Messages/chat.db)
       --policy <path>   Explicit policy.json path (otherwise prefers system hardened policy, then user policy)
+      --start-paused    Start with message reading paused until enabled from the menu bar
+      --headless        Run without macOS menu bar icon (background daemon mode)
       --check           Verify read-only access to chat.db and exit
       -h, --help        Show this help message
     """
@@ -86,13 +95,13 @@ do {
         exit(0)
     }
 
-    let handler = HelperRequestHandler(store: store)
+    let handler = HelperRequestHandler(store: store, readingEnabled: !options.startPaused)
     let server = UnixSocketServer(socketPath: options.socketPath) { request in
         handler.handle(request)
     }
 
     try server.start()
-    logStderr("Listening on \(server.socketPath) (policy: \(loaded.source), max_lookback_days=\(loaded.policy.maxLookbackDays), filter_otp=\(loaded.policy.filterOTP), filter_short_codes=\(loaded.policy.filterShortCodes), allowlist=\(loaded.policy.allowlistEnabled))")
+    logStderr("Listening on \(server.socketPath) (policy: \(loaded.source), reading_enabled=\(!options.startPaused), max_lookback_days=\(loaded.policy.maxLookbackDays), filter_otp=\(loaded.policy.filterOTP), filter_short_codes=\(loaded.policy.filterShortCodes), allowlist=\(loaded.policy.allowlistEnabled))")
 
     // Log a non-fatal startup advisory if FDA is not yet granted so LaunchAgent logs stay clear.
     do {
@@ -109,17 +118,45 @@ do {
     let sigTerm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
     let sigInt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .main)
 
-    let shutdownHandler: @Sendable () -> Void = {
-        logStderr("Shutting down...")
-        server.stop()
-        exit(0)
-    }
-    sigTerm.setEventHandler(handler: shutdownHandler)
-    sigInt.setEventHandler(handler: shutdownHandler)
-    sigTerm.resume()
-    sigInt.resume()
+    if options.headless {
+        let shutdownHandler: @Sendable () -> Void = {
+            logStderr("Shutting down...")
+            server.stop()
+            exit(0)
+        }
+        sigTerm.setEventHandler(handler: shutdownHandler)
+        sigInt.setEventHandler(handler: shutdownHandler)
+        sigTerm.resume()
+        sigInt.resume()
 
-    dispatchMain()
+        dispatchMain()
+    } else {
+        let shutdownHandler: @Sendable () -> Void = {
+            Task { @MainActor in
+                NSApp.terminate(nil)
+            }
+        }
+        sigTerm.setEventHandler(handler: shutdownHandler)
+        sigInt.setEventHandler(handler: shutdownHandler)
+        sigTerm.resume()
+        sigInt.resume()
+
+        MainActor.assumeIsolated {
+            let app = NSApplication.shared
+            let delegate = MenuBarAppDelegate(
+                handler: handler,
+                server: server,
+                dbPath: options.dbPath,
+                explicitPolicyPath: options.policyPath,
+                logStderr: logStderr
+            )
+            app.delegate = delegate
+            // Retain delegate strongly for the lifetime of NSApp.run()
+            withExtendedLifetime(delegate) {
+                app.run()
+            }
+        }
+    }
 } catch {
     logStderr("Fatal error: \(error.localizedDescription)")
     exit(1)

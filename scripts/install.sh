@@ -65,8 +65,6 @@ cat > "${APP_PATH}/Contents/Info.plist" <<EOF
     <string>0.1.0</string>
     <key>CFBundleVersion</key>
     <string>1</string>
-    <key>LSBackgroundOnly</key>
-    <true/>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>
@@ -133,9 +131,14 @@ cat > "${PLIST_PATH}" <<EOF
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>
-    <true/>
+    <dict>
+        <key>SuccessfulExit</key>
+        <false/>
+    </dict>
+    <key>LimitLoadToSessionType</key>
+    <string>Aqua</string>
     <key>ProcessType</key>
-    <string>Background</string>
+    <string>Interactive</string>
     <key>StandardOutPath</key>
     <string>${LOG_DIR}/helper.stdout.log</string>
     <key>StandardErrorPath</key>

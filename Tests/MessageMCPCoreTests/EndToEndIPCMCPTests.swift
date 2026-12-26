@@ -80,6 +80,31 @@ struct EndToEndIPCMCPTests {
         #expect(unknownText.contains("您的航班已值机"))
         #expect(unknownText.contains("\"is_unknown_sender\" : true"))
         #expect(!unknownText.contains("下午三点喝咖啡"))
+
+        // 7. Pause reading via HelperRequestHandler (simulating menu bar pause toggle)
+        handler.setReadingEnabled(false)
+
+        let pausedPolicyResp = try #require(mcp.handleLine(Data(policyReq.utf8)))
+        let pausedPolicyObj = try JSONDecoder().decode(JSONRPCResponse.self, from: pausedPolicyResp)
+        #expect(extractToolText(pausedPolicyObj).contains("\"reading_enabled\" : false"))
+
+        for blockedReq in [
+            #"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"list_chats","arguments":{}}}"#,
+            #"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"get_messages","arguments":{}}}"#,
+            #"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"search_messages","arguments":{"query":"咖啡"}}}"#
+        ] {
+            let resp = try #require(mcp.handleLine(Data(blockedReq.utf8)))
+            let obj = try JSONDecoder().decode(JSONRPCResponse.self, from: resp)
+            #expect(obj.result?.objectValue?["isError"] == .bool(true))
+            #expect(extractToolText(obj).contains("READING_PAUSED"))
+        }
+
+        // 8. Resume reading -> queries succeed again
+        handler.setReadingEnabled(true)
+        let resumedResp = try #require(mcp.handleLine(Data(searchReq.utf8)))
+        let resumedObj = try JSONDecoder().decode(JSONRPCResponse.self, from: resumedResp)
+        #expect(resumedObj.result?.objectValue?["isError"] == .bool(false))
+        #expect(extractToolText(resumedObj).contains("下午三点喝咖啡"))
     }
 
     private func extractToolText(_ response: JSONRPCResponse) -> String {

@@ -184,10 +184,11 @@ public struct Policy: Codable, Sendable, Equatable {
         return "\(prefix)... [truncated]"
     }
 
-    public func summary(source: String) -> PolicySummary {
+    public func summary(source: String, readingEnabled: Bool = true) -> PolicySummary {
         PolicySummary(
             helperVersion: BuildInfo.version,
             policySource: source,
+            readingEnabled: readingEnabled,
             maxLookbackDays: maxLookbackDays,
             defaultLookbackDays: defaultLookbackDays,
             filterOTP: filterOTP,
@@ -265,6 +266,7 @@ public struct Policy: Codable, Sendable, Equatable {
 public struct PolicySummary: Codable, Sendable, Equatable {
     public let helperVersion: String
     public let policySource: String
+    public let readingEnabled: Bool
     public let maxLookbackDays: Int
     public let defaultLookbackDays: Int
     public let filterOTP: Bool
@@ -281,6 +283,7 @@ public struct PolicySummary: Codable, Sendable, Equatable {
     enum CodingKeys: String, CodingKey {
         case helperVersion = "helper_version"
         case policySource = "policy_source"
+        case readingEnabled = "reading_enabled"
         case maxLookbackDays = "max_lookback_days"
         case defaultLookbackDays = "default_lookback_days"
         case filterOTP = "filter_otp"
