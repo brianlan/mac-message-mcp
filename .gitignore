@@ -1,0 +1,9 @@
+.DS_Store
+.build/
+.swiftpm/
+dist/
+*.xcodeproj
+*.xcworkspace
+*.sock
+*.log
+policy.local.json
